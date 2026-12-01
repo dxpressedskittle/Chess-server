@@ -1,7 +1,7 @@
 import { Elysia, t } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { html } from "@elysiajs/html";
-import { isLegalMove, isPlayerInCheck } from "./legalMove";
+import { isLegalMove, isPlayerInCheck, checkPromotion, promotePawn } from "./legalMove";
 
 type Piece = string | null;
 type Board = Piece[];
@@ -96,11 +96,10 @@ function findPos(index: number) {
 const Server = new Elysia()
     .use(
         cors({
-            origin: "http://localhost:3000",
-            credentials: false,
-            methods: ["GET", "POST"],
+            origin: "*",
+            methods: ["GET", "POST", "OPTIONS"],
             allowedHeaders: ["Content-Type"],
-        }),
+        })
     )
 
     .use(html())
@@ -154,7 +153,7 @@ const Server = new Elysia()
 
             const roomCode = room;
             const currentRoom = rooms.find((r) => r.code === roomCode);
-            console.log(room);
+
             if (!currentRoom) {
                 const response = { error: `Room ${room} not found` };
                 ws.send(response);
@@ -163,6 +162,7 @@ const Server = new Elysia()
 
             const isClient1 = currentRoom.client1 === client;
             const isClient2 = currentRoom.client2 === client;
+            
             if (!isClient1 && !isClient2) {
                 ws.send({ error: "Client is not in this room" });
                 return;
@@ -172,14 +172,12 @@ const Server = new Elysia()
             const roomTopic = `room:${roomCode}:${playerColor}`;
             ws.subscribe(roomTopic);
 
-            if (message === "move") {
-                console.log(
-                    `[Move Received] Room: ${room} | Client: ${client} | Move: ${data}`,
-                );
-            }
-
             switch (message) {
                 case "move": {
+                    console.log(
+                        `[Move Received] Room: ${room} | Client: ${client} | Move: ${data}`
+                    )
+
                     const move = data;
                     if (!/^[wb][prnbqk][0-7]{4}$/.test(move)) {
                         const response = { error: `Invalid move format: ${move}` };
@@ -224,11 +222,11 @@ const Server = new Elysia()
                     if (legal) {
 
                         if (isPlayerInCheck(piece[0], currentRoom.board)) {
-                            const response = {error: "Move out of check first" }
+                            const response = { error: "Move out of check first" }
                             ws.send(JSON.stringify(response))
                         }
 
-                        const tempPiece: string | null = currentRoom.board[targetIndex]; // ?????
+                        const tempPiece: string | null = currentRoom.board[targetIndex] ?? null; // ?????
 
                         currentRoom.board[startIndex] = null;
                         currentRoom.board[targetIndex] = piece;
@@ -241,11 +239,18 @@ const Server = new Elysia()
                             ws.send(JSON.stringify(response))
 
                             break
-                        } 
-                        
+                        }
+
                         if (isPlayerInCheck(enemyColor, currentRoom.board)) { // enemy in check
-                            ws.publish("check", JSON.stringify({check: true, color: enemyColor}))
-                        } 
+                            ws.publish("check", JSON.stringify({ check: true, color: enemyColor }))
+                        }
+
+
+                        if (checkPromotion(piece, targetIndex)) {
+                            promotePawn(targetIndex, currentRoom.board, "wq")
+                        }
+
+                        
 
                         currentRoom.clientTurn = currentRoom.clientTurn === 1 ? 2 : 1;
 

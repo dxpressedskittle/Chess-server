@@ -201,3 +201,24 @@ export function isPlayerInCheckmate(color: string, board: Board): boolean {
 
   return true;
 }
+
+export function checkPromotion(piece: string, index: number) {
+  let promoted = false 
+
+  if (!piece || (piece !== "wp" && piece !== "bp")) return promoted;
+
+  const pos = getPosition(index)
+  const row = pos.row
+
+    if (piece.startsWith("w") && row == 0) {
+      promoted = true;
+    } else if (piece.startsWith("b") && row == 8) {
+    promoted = true;
+  }
+
+  return promoted 
+}
+
+export function promotePawn(index: number, board: Board, piece: string) {
+  board[index] = piece
+}
