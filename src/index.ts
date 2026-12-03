@@ -162,7 +162,7 @@ const Server = new Elysia()
 
             const isClient1 = currentRoom.client1 === client;
             const isClient2 = currentRoom.client2 === client;
-            
+
             if (!isClient1 && !isClient2) {
                 ws.send({ error: "Client is not in this room" });
                 return;
@@ -247,10 +247,18 @@ const Server = new Elysia()
 
 
                         if (checkPromotion(piece, targetIndex)) {
+                            
                             promotePawn(targetIndex, currentRoom.board, "wq")
+
+                            const response = {
+                                type: "promotion",
+                                data: none,
+                                playerColor: playerColor,
+                                clientTurn: currentRoom.clientTurn,
+                            };
                         }
 
-                        
+
 
                         currentRoom.clientTurn = currentRoom.clientTurn === 1 ? 2 : 1;
 
