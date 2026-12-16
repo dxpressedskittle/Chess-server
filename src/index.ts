@@ -1,355 +1,116 @@
-import { Elysia, t } from "elysia";
-import { cors } from "@elysiajs/cors";
-import { html } from "@elysiajs/html";
-import { isLegalMove, isPlayerInCheck, checkPromotion, promotePawn } from "./legalMove";
+import qrcode from "qrcode-generator";
+import { Lobby } from "./lobby";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 
-type Piece = string | null;
-type Board = Piece[];
+const rooms = new Map<string,Lobby>();
+setInterval(()=>{
+  const now=performance.now();
+  for(const room of rooms.values()) room.tick(now);
+},500).unref();
+const limits = new Map<string, number>();
+const lifetime = 2 * 60 * 60 * 1000;
+setInterval(() => {
+  limits.clear();
+  for (const [code, room] of rooms) {
+    if (Date.now() - room.updated >= lifetime) rooms.delete(code);
+  }
+}, 60000).unref();
 
-const defaultBoard: Board = [
-    "br",
-    "bn",
-    "bb",
-    "bq",
-    "bk",
-    "bb",
-    "bn",
-    "br",
-    "bp",
-    "bp",
-    "bp",
-    "bp",
-    "bp",
-    "bp",
-    "bp",
-    "bp",
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    "wp",
-    "wp",
-    "wp",
-    "wp",
-    "wp",
-    "wp",
-    "wp",
-    "wp",
-    "wr",
-    "wn",
-    "wb",
-    "wq",
-    "wk",
-    "wb",
-    "wn",
-    "wr",
-];
+const headers = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+  "Referrer-Policy": "no-referrer",
+};
+const fail = (status: number, error: string) => Response.json({ error }, { status, headers });
 
-const boards: Board[] = [];
-
-const rooms: Room[] = [];
-const key = t.Number({ minimum: 10000, maximum: 100000 });
-
-function randomInt(): number {
-    return Math.floor(Math.random() * 90000) + 10000;
+function action(data: any, key: string, origin:string) {
+  const { action, code, move, ply, round=1 } = data;
+  const now=performance.now();
+  const reply=(value:object)=>Response.json(value,{headers});
+  if(action==="create") {
+    if(rooms.size>=100) return fail(503,"Server full");
+    const room=Lobby.create(data);
+    if(!room) return fail(400,"Check your name and time settings");
+    let id;
+    do { id=randomBytes(5).toString("hex"); } while(rooms.has(id));
+    rooms.set(id,room);
+    const qr=qrcode(0,"M");
+    qr.addData(origin+"/?join="+id);
+    qr.make();
+    return reply({code:id,token:room.players[0]!.token,qr:qr.createDataURL(6)});
+  }
+  const room=rooms.get(code);
+  if(!room || Date.now()-room.updated>=lifetime) return fail(404,"Room unavailable");
+  if(action==="join") {
+    if(room.title && !data.name) return fail(422,"Enter your name to join the tournament");
+    const seat=room.signup(data.name,now);
+    if(!seat) return fail(409,"Room closed, full or name already taken");
+    return reply({code,token:seat.token});
+  }
+  const player=room.players.find(p=>p.token===key);
+  if(!player) return fail(403,"Invalid session");
+  room.tick(now);
+  if(action==="leave" && !room.round) {
+    if(room.players[0]===player) rooms.delete(code);
+    else room.players.splice(room.players.indexOf(player),1);
+    return reply({left:true});
+  }
+  if(action==="start") {
+    if(room.players[0]!==player) return fail(403,"Only the host can start");
+    if(room.round || room.players.length<2) return fail(409,"Wait for another player");
+    room.start(now);
+  } else if(action==="move" || action==="resign") {
+    const table=room.tables.find(t=>t.white===player || t.black===player);
+    if(!table || table.state.result || round!==room.round || ply!==table.state.ply)
+      return fail(409,"Game changed");
+    const white=table.white===player;
+    if(action==="resign") table.finish(white?"Black wins by resignation":"White wins by resignation");
+    else {
+      if(table.state.turn!==(white?"w":"b")) return fail(409,"Not your turn");
+      if(!table.play(move,room.increment)) return fail(400,"Illegal move");
+    }
+    room.updated=Date.now();
+    room.tick(now);
+  } else if(action!=="state") return fail(400,"Unknown action");
+  return reply(room.view(player,now));
 }
 
-function findIndex(row: number, col: number) {
-    const index = row * 8 + col;
-    return index;
-} // returns the row and col of a index on a specific board
+const dir = join(import.meta.dir, "../../projects/Games/Chess");
+const files = new Set(["index.html", "style.css", "script.js"]);
+for (const file of new Bun.Glob("UI sounds/*.wav").scanSync({ cwd: dir })) files.add(file);
 
-function findPos(index: number) {
-    const row = Math.floor(index / 8);
-    const col = index % 8;
-    return { row, col };
-}
-
-const Server = new Elysia()
-    .use(
-        cors({
-            origin: "*",
-            methods: ["GET", "POST", "OPTIONS"],
-            allowedHeaders: ["Content-Type"],
-        })
-    )
-
-    .use(html())
-
-    .get("/rooms", () => {
-        return rooms
-            .map(
-                (room) => `
-      <div> 
-        ----------------------<br>
-        Room ID: ${room.code}<br>
-        Client 1: ${room.client1}<br>
-        Client 2: ${room.client2 || "None"}<br>
-        Client turn: ${room.clientTurn}
-      </div> 
-    `,
-            )
-            .join(""); // maybe try further info on matches + players for server
-    })
-
-    .get("/debug/rooms", ({ set }) => {
-        if (Bun.env.NODE_ENV === "production") {
-            set.status = 404;
-            return { error: "Not found" };
-        }
-
-        const snapshot = rooms.map((room) => ({
-            code: room.code,
-            board: [...room.board],
-            clientTurn: room.clientTurn,
-            playersJoined: {
-                client1: true,
-                client2: Boolean(room.client2),
-            },
-        }));
-
-        console.log("[Debug Rooms]", snapshot);
-        return snapshot;
-    })
-    .ws("/game", {
-        body: t.Object({
-            room: key,
-            client: key,
-            message: t.String(),
-            data: t.String(),
-        }),
-
-        message(ws, { room, client, message, data }) {
-            console.log("[Client -> Server]", { room, client, message, data });
-            if (!room || !client || !message || !data) return;
-
-            const roomCode = room;
-            const currentRoom = rooms.find((r) => r.code === roomCode);
-
-            if (!currentRoom) {
-                const response = { error: `Room ${room} not found` };
-                ws.send(response);
-                return;
-            }
-
-            const isClient1 = currentRoom.client1 === client;
-            const isClient2 = currentRoom.client2 === client;
-
-            if (!isClient1 && !isClient2) {
-                ws.send({ error: "Client is not in this room" });
-                return;
-            }
-
-            const playerColor = isClient2 ? "b" : "w";
-            const roomTopic = `room:${roomCode}:${playerColor}`;
-            ws.subscribe(roomTopic);
-
-            switch (message) {
-                case "move": {
-                    console.log(
-                        `[Move Received] Room: ${room} | Client: ${client} | Move: ${data}`
-                    )
-
-                    const move = data;
-                    if (!/^[wb][prnbqk][0-7]{4}$/.test(move)) {
-                        const response = { error: `Invalid move format: ${move}` };
-                        console.log("[Server -> Client]", response);
-                        ws.send(response);
-                        return;
-                    }
-
-                    if (
-                        (isClient1 && currentRoom.clientTurn !== 1) ||
-                        (isClient2 && currentRoom.clientTurn !== 2)
-                    ) {
-                        const response = { error: "Not your turn" };
-                        ws.send(JSON.stringify(response));
-                        return;
-                    }
-
-                    const piece = move.slice(0, 2);
-                    const enemyColor = piece[0] === "w" ? "b" : "w"
-
-                    const startRow = Number(move[2]);
-                    const startCol = Number(move[3]);
-                    const targetRow = Number(move[4]);
-                    const targetCol = Number(move[5]);
-
-                    if (piece[0] !== playerColor) {
-                        const response = { error: "Cannot move opponents piece" };
-                        ws.send(JSON.stringify(response));
-                        return;
-                    }
-
-                    const localStartIndex = findIndex(startRow, startCol);
-                    const localTargetIndex = findIndex(targetRow, targetCol);
-                    const startIndex = isClient2 ? 63 - localStartIndex : localStartIndex;
-                    const targetIndex = isClient2 ? 63 - localTargetIndex : localTargetIndex;
-                    const legal = isLegalMove(piece, startIndex, targetIndex, currentRoom.board) === true;
-
-                    console.log(
-                        `[Move Validation] ${piece} ${startRow},${startCol} -> ${targetRow},${targetCol}: ${legal}`,
-                    );
-                    const response = { legal };
-                    if (legal) {
-
-                        if (isPlayerInCheck(piece[0], currentRoom.board)) {
-                            const response = { error: "Move out of check first" }
-                            ws.send(JSON.stringify(response))
-                        }
-
-                        const tempPiece: string | null = currentRoom.board[targetIndex] ?? null; // ?????
-
-                        currentRoom.board[startIndex] = null;
-                        currentRoom.board[targetIndex] = piece;
-
-                        if (isPlayerInCheck(piece[0], currentRoom.board)) { // if move puts the client in check dont allow it
-                            currentRoom.board[startIndex] = piece
-                            currentRoom.board[targetIndex] = tempPiece
-
-                            const response = { error: "Cannot move into check" }
-                            ws.send(JSON.stringify(response))
-
-                            break
-                        }
-
-                        if (isPlayerInCheck(enemyColor, currentRoom.board)) { // enemy in check
-                            ws.publish("check", JSON.stringify({ check: true, color: enemyColor }))
-                        }
-
-
-                        if (checkPromotion(piece, targetIndex)) {
-                            
-                            promotePawn(targetIndex, currentRoom.board, "wq");
-                        }
-
-
-
-                        currentRoom.clientTurn = currentRoom.clientTurn === 1 ? 2 : 1;
-
-                        const whiteBoard = [...currentRoom.board];
-                        const blackBoard = [...currentRoom.board].reverse();
-
-                        ws.publish(
-                            `room:${roomCode}:w`,
-                            JSON.stringify({
-                                type: "board",
-                                data: whiteBoard,
-                                playerColor: "w",
-                                clientTurn: currentRoom.clientTurn,
-                            }),
-                        );
-
-                        ws.publish(
-                            `room:${roomCode}:b`,
-                            JSON.stringify({
-                                type: "board",
-                                data: blackBoard,
-                                playerColor: "b",
-                                clientTurn: currentRoom.clientTurn,
-                            }),
-                        );
-                    }
-
-                    ws.send(response);
-                    break;
-                }
-                case "reqBoard": {
-
-                    const requestedBoard = isClient2
-                        ? [...currentRoom.board].reverse()
-                        : [...currentRoom.board];
-
-                    const response = {
-                        type: "board",
-                        data: requestedBoard,
-                        playerColor,
-                        clientTurn: currentRoom.clientTurn,
-                    };
-
-                    ws.send(JSON.stringify(response));
-                    break;
-                }
-                default:
-                    console.log("Unknown message type:", message);
-                    break;
-            }
-        },
-        error({ error }) {
-            console.error("WebSocket Error:", error);
-        },
-    })
-
-    .post("/room", () => {
-
-        const roomCode = randomInt();
-        const clientKey = randomInt();
-
-        const payload: Room = {
-            code: roomCode,
-            client1: clientKey,
-            board: [...defaultBoard],
-            clientTurn: 1,
-        };
-
-        rooms.push(payload);
-        return payload;
-    })
-
-    .post(
-        "/join",
-        ({ body }) => {
-
-            const room = rooms.find((room) => room.code === body);
-
-            if (room && !room.client2) {
-
-                const clientKey = randomInt();
-                room.client2 = clientKey;
-
-                return {
-                    key: clientKey,
-                    board: [...room.board].reverse(),
-                    playerColor: "b",
-                };
-            }
-            throw new Error("Could not join room");
-        },
-        {
-            body: key,
-        },
-    )
-    .listen(
-        Number(Bun.env.PORT ?? 8080),
-        ({ hostname = "localhost", port = 8080 }) => {
-            console.log(`Backend running at: http://${hostname}:${port}`);
-        },
-    );
+const hostname = Bun.env.CHESS_HOST || "127.0.0.1";
+const port = Number(Bun.env.PORT || 3100);
+const cert = Bun.env.CHESS_CERT, key = Bun.env.CHESS_KEY;
+if (!!cert !== !!key) throw Error("Set both CHESS_CERT and CHESS_KEY");
+export const server = Bun.serve({
+  hostname, port, maxRequestBodySize: 1024,
+  tls: cert && key ? { cert: Bun.file(cert), key: Bun.file(key) } : undefined,
+  async fetch(req, srv) {
+    const url = new URL(req.url);
+    if (url.hostname !== hostname || Number(url.port || (cert ? 443 : 80)) !== srv.port)
+      return fail(403, "Wrong host");
+    if (req.method === "GET") {
+      const file = url.pathname.slice(1).replaceAll("%20", " ") || "index.html";
+      if (files.has(file)) return new Response(Bun.file(join(dir, file)), { headers });
+    }
+    if (url.pathname !== "/game" || req.method !== "POST") return fail(404, "Not found");
+    if (req.headers.get("origin") !== url.origin || req.headers.get("content-type") !== "application/json")
+      return fail(403, "Invalid origin or content type");
+    const ip = srv.requestIP(req)?.address || "unknown";
+    const count = (limits.get(ip) || 0) + 1;
+    limits.set(ip, count);
+    if (count > 600) return fail(429, "Too many requests");
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || !("action" in body) || typeof body.action !== "string") return fail(400, "Invalid request");
+    if (body.action === "create" || body.action === "join") {
+      const attempts = (limits.get("room:" + ip) || 0) + 1;
+      limits.set("room:" + ip, attempts);
+      if (attempts > 20) return fail(429, "Try again in a minute");
+    }
+    return action(body, req.headers.get("authorization")?.replace(/^Bearer /, "") || "",url.origin);
+  },
+});
+console.log(server.url.href);
