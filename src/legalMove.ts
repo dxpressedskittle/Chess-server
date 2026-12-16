@@ -77,7 +77,7 @@ function isPawnLegalMove(startIndex: number, targetIndex: number, piece: string,
   }
 
   const targetPiece = board[targetIndex];
-  const canCapture = targetPiece && targetPiece[0] !== piece[0];
+  const canCapture = !!targetPiece && targetPiece[0] !== piece[0];
 
   return Math.abs(colDiff) === 1 && rowDiff === direction && canCapture;
 }
@@ -187,7 +187,7 @@ export function isPlayerInCheckmate(color: string, board: Board): boolean {
         
         // Simulate the move on the clone
         if (boardClone) {
-        boardClone[j] = boardClone[i];
+        boardClone[j] = piece;
         boardClone[i] = null;
 
         // If making this move results in the king no longer being in check, it's not checkmate

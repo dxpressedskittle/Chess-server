@@ -248,14 +248,7 @@ const Server = new Elysia()
 
                         if (checkPromotion(piece, targetIndex)) {
                             
-                            promotePawn(targetIndex, currentRoom.board, "wq")
-
-                            const response = {
-                                type: "promotion",
-                                data: none,
-                                playerColor: playerColor,
-                                clientTurn: currentRoom.clientTurn,
-                            };
+                            promotePawn(targetIndex, currentRoom.board, "wq");
                         }
 
 
