@@ -9,6 +9,12 @@ setInterval(()=>{
   for(const room of rooms.values()) room.tick(now);
 },500).unref();
 const limits = new Map<string, number>();
+// Keep shared school addresses usable. Only verified seats get a personal budget.
+function exceeded(bucket: string, maximum: number) {
+  const count = (limits.get(bucket) ?? 0) + 1;
+  limits.set(bucket, count);
+  return count > maximum;
+}
 const lifetime = 2 * 60 * 60 * 1000;
 setInterval(() => {
   limits.clear();
@@ -50,11 +56,12 @@ function action(data: any, key: string, origin:string) {
     return reply({code,token:seat.token});
   }
   const player=room.players.find(p=>p.token===key);
-  if(!player) return fail(403,"Invalid session");
+  if(!player || player.withdrawn) return fail(403,"Invalid session");
+  if(exceeded("seat:"+key,240)) return fail(429,"Too many requests");
   room.tick(now);
-  if(action==="leave" && !room.round) {
-    if(room.players[0]===player) rooms.delete(code);
-    else room.players.splice(room.players.indexOf(player),1);
+  if(action==="leave") {
+    if(!room.round && room.players[0]===player) rooms.delete(code);
+    else room.leave(player,now);
     return reply({left:true});
   }
   if(action==="start") {
@@ -74,7 +81,9 @@ function action(data: any, key: string, origin:string) {
     room.updated=Date.now();
     room.tick(now);
   } else if(action!=="state") return fail(400,"Unknown action");
-  return reply(room.view(player,now));
+  return reply(action === "state"
+    ? room.view(player,now,data.revision,data.watch,data.round)
+    : room.view(player,now));
 }
 
 const dir = join(import.meta.dir, "../../projects/Games/Chess");
@@ -100,16 +109,12 @@ export const server = Bun.serve({
     if (req.headers.get("origin") !== url.origin || req.headers.get("content-type") !== "application/json")
       return fail(403, "Invalid origin or content type");
     const ip = srv.requestIP(req)?.address || "unknown";
-    const count = (limits.get(ip) || 0) + 1;
-    limits.set(ip, count);
-    if (count > 600) return fail(429, "Too many requests");
+    if (exceeded("ip:"+ip,6000)) return fail(429, "Too many requests");
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== "object" || !("action" in body) || typeof body.action !== "string") return fail(400, "Invalid request");
-    if (body.action === "create" || body.action === "join") {
-      const attempts = (limits.get("room:" + ip) || 0) + 1;
-      limits.set("room:" + ip, attempts);
-      if (attempts > 20) return fail(429, "Try again in a minute");
-    }
+    if ((body.action === "create" && exceeded("create:"+ip,20)) ||
+        (body.action === "join" && exceeded("join:"+ip,96)))
+      return fail(429, "Try again in a minute");
     return action(body, req.headers.get("authorization")?.replace(/^Bearer /, "") || "",url.origin);
   },
 });

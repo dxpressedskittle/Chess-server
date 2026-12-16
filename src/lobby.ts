@@ -1,16 +1,24 @@
 import { Chess } from "chess.js";
 import { randomBytes, randomInt } from "node:crypto";
 
-function player(name: string) {
-  return { name, token: randomBytes(32).toString("hex"), points: 0,
-    byes: 0, balance: 0, opponents: new Set<string>() };
+class Player {
+  readonly token = randomBytes(32).toString("hex");
+  points = 0;
+  wins = 0;
+  draws = 0;
+  losses = 0;
+  byes = 0;
+  balance = 0;
+  withdrawn = false;
+  opponents: Player[] = [];
+  constructor(readonly name: string) {}
 }
-type Player = ReturnType<typeof player>;
-function snapshot(game: Chess) {
+
+function snapshot(game: Chess, ply: number, lastMove?: string) {
   const result = game.isCheckmate() ? (game.turn() === "w" ? "Black wins" : "White wins")
     : game.isStalemate() ? "Stalemate" : game.isDraw() ? "Draw" : null;
   return {
-    result, turn: game.turn(), ply: game.history().length,
+    result, turn: game.turn(), ply, lastMove,
     board: game.board().flat().map(p => p ? p.color + p.type : null),
     check: game.inCheck(),
     moves: result ? [] : game.moves({ verbose: true }).map(m => m.lan),
@@ -19,41 +27,101 @@ function snapshot(game: Chess) {
 
 class Table {
   game = new Chess();
-  state = snapshot(this.game);
-  clock: {w:number,b:number};
-  constructor(public white:Player, public black:Player, minutes:number, public since:number) {
-    this.clock = {w:minutes*60000,b:minutes*60000};
+  state = snapshot(this.game, 0);
+  clock: { w: number, b: number };
+
+  constructor(public white: Player, public black: Player, minutes: number,
+              public since: number, private changed: () => void) {
+    this.clock = { w: minutes * 60000, b: minutes * 60000 };
+    white.balance++;
+    black.balance--;
   }
-  finish(result:string) {
+
+  finish(result: string) {
     if (this.state.result) return;
     this.state.result = result;
     this.state.moves = [];
-    const score = result.startsWith("White") ? 1 : result.startsWith("Black") ? 0 : .5;
-    this.white.points += score;
-    this.black.points += 1-score;
+    const { white, black } = this;
+    white.opponents.push(black);
+    black.opponents.push(white);
+    const winner = result.startsWith("White") ? white : result.startsWith("Black") ? black : null;
+    if (winner) {
+      winner.wins++;
+      winner.points++;
+      (winner === white ? black : white).losses++;
+    } else {
+      white.draws++;
+      black.draws++;
+      white.points += .5;
+      black.points += .5;
+    }
+    this.changed();
   }
-  tick(now:number) {
+
+  tick(now: number) {
     if (this.state.result) return;
     const turn = this.state.turn;
-    this.clock[turn] = Math.max(0,this.clock[turn] - (now-this.since));
+    this.clock[turn] = Math.max(0, this.clock[turn] - (now - this.since));
     this.since = now;
-    if (!this.clock[turn]) this.finish(turn==="w" ? "Black wins on time" : "White wins on time");
+    if (!this.clock[turn]) this.finish(turn === "w" ? "Black wins on time" : "White wins on time");
   }
-  play(move:string, increment:number) {
+
+  play(move: string, increment: number) {
     if (!this.state.moves.includes(move)) return false;
-    this.game.move({from:move.slice(0,2),to:move.slice(2,4),promotion:move[4]});
-    this.clock[this.state.turn] += increment*1000;
-    const next = snapshot(this.game);
+    this.game.move({ from: move.slice(0,2), to: move.slice(2,4), promotion: move[4] });
+    this.clock[this.state.turn] += increment * 1000;
+    const next = snapshot(this.game, this.state.ply + 1, move.slice(0,4));
     if (next.result) this.finish(next.result);
     this.state = next;
     return true;
   }
 }
 
-function label(value:unknown) {
-  return typeof value==="string" ? value.trim().slice(0,24) : "";
+function standings(players: Player[]) {
+  const rows = players.map(p => ({
+    name: p.name, points: p.points, wins: p.wins, draws: p.draws, losses: p.losses,
+    byes: p.byes, withdrawn: p.withdrawn, rank: 0,
+    strength: p.opponents.reduce((sum, opponent) => sum + opponent.points, 0),
+  }));
+  const compare = (a: typeof rows[number], b: typeof rows[number]) =>
+    Number(a.withdrawn) - Number(b.withdrawn) || b.points - a.points ||
+    b.wins - a.wins || b.strength - a.strength;
+  rows.sort(compare);
+  rows.forEach((row, i) => {
+    const prev = rows[i-1];
+    row.rank = prev && compare(prev, row) === 0 ? prev.rank : i + 1;
+  });
+  return rows;
 }
-const bounded = (n:number,max:number,min=1) => Number.isInteger(n) && n>=min && n<=max;
+
+type Pair = [Player, Player];
+
+// Look ahead so pairing the leading players doesn't force the last two to replay.
+// Bound the search for depleted fields, then allow the least frequent rematch.
+function pairByScore(pool: Player[]): Pair[] {
+  let budget = 2000;
+  function search(rest: Player[], allowRepeats: boolean): Pair[] | null {
+    if (!rest.length) return [];
+    if (!allowRepeats && --budget < 0) return null;
+    const a = rest[0]!;
+    const meetings = (b: Player) => a.opponents.filter(p => p === b).length;
+    const choices = rest.slice(1).filter(b => allowRepeats || !a.opponents.includes(b));
+    choices.sort((b,c) => meetings(b) - meetings(c) || c.points - b.points ||
+      Math.abs(a.balance + b.balance) - Math.abs(a.balance + c.balance));
+    for (const b of choices) {
+      const next = search(rest.filter(p => p !== a && p !== b), allowRepeats);
+      if (next) return [[a,b], ...next];
+    }
+    return null;
+  }
+  return search(pool, false) ?? search(pool, true)!;
+}
+
+function label(value: unknown) {
+  return typeof value === "string" ? value.trim().slice(0,24) : "";
+}
+const bounded = (n: number, max: number, min=1) => Number.isInteger(n) && n>=min && n<=max;
+
 export class Lobby {
   players: Player[];
   tables: Table[] = [];
@@ -61,77 +129,146 @@ export class Lobby {
   next = 0;
   done = false;
   updated = Date.now();
-  constructor(public title:string, name:string, public minutes:number,
-              public increment:number, public rounds:number, public capacity:number) {
-    this.players = [player(name)];
+  private duel = false;
+  private rotation?: (Player | null)[];
+  private revision = 0;
+  private scores?: ReturnType<typeof standings>;
+
+  constructor(public title: string, name: string, public minutes: number,
+              public increment: number, public rounds: number, public capacity: number) {
+    this.players = [new Player(name)];
   }
-  static create({title,name,minutes=5,increment=0,rounds=3,capacity=16,tournament=false}:any) {
+
+  static create({title,name,minutes=5,increment=0,rounds=5,capacity=32,tournament=false}:any) {
     if (!bounded(minutes,60) || !bounded(increment,30,0) || !bounded(rounds,9) ||
         !bounded(capacity,32,2) || (tournament && !label(name))) return null;
     return tournament ? new Lobby(label(title)||"School chess",label(name),minutes,increment,rounds,capacity)
       : new Lobby("","White",minutes,increment,1,2);
   }
-  signup(value:unknown,now:number) {
-    const name = this.title ? label(value) : "Black";
-    if (this.round || !name || this.players.length>=this.capacity ||
-        this.players.some(p=>p.name.toLowerCase()===name.toLowerCase())) return null;
-    const seat = player(name);
-    this.players.push(seat);
-    if (!this.title) this.start(now);
+
+  private changed() {
+    this.scores = undefined;
+    this.revision++;
     this.updated = Date.now();
+  }
+
+  signup(value: unknown, now: number) {
+    const name = this.title ? label(value) : "Black";
+    if (this.round || !name || this.players.length >= this.capacity ||
+        this.players.some(p => p.name.toLowerCase() === name.toLowerCase())) return null;
+    const seat = new Player(name);
+    this.players.push(seat);
+    this.changed();
+    if (!this.title) this.start(now);
     return seat;
   }
-  ranked() {
-    return [...this.players].sort((a,b)=>b.points-a.points);
+
+  leave(p: Player, now: number) {
+    if (!this.round) {
+      this.players.splice(this.players.indexOf(p), 1);
+    } else if (!this.done) {
+      const table = this.tables.find(t => t.white === p || t.black === p);
+      if (table) table.finish(table.white === p ? "Black wins by resignation" : "White wins by resignation");
+      p.withdrawn = true;
+      this.rotation = undefined;
+    }
+    this.changed();
+    this.tick(now);
   }
-  start(now:number) {
-    this.round++;
-    this.next=0;
-    this.tables=[];
-    const pool=this.ranked();
-    if (this.title && this.round===1) {
-      for(let i=pool.length-1;i>0;i--) {
-        const j=randomInt(i+1);
-        [pool[i],pool[j]]=[pool[j]!,pool[i]!];
+
+  private pairings(pool: Player[]) {
+    if (this.round === 1) {
+      this.duel = pool.length === 2;
+      if (this.title) {
+        for (let i=pool.length-1; i>0; i--) {
+          const j = randomInt(i+1);
+          [pool[i],pool[j]] = [pool[j]!,pool[i]!];
+        }
+      }
+      // If everyone can meet once within the round limit, use a full round robin.
+      const cycle = pool.length % 2 ? pool.length : pool.length - 1;
+      if (!this.duel && this.rounds >= cycle) {
+        this.rounds = cycle;
+        this.rotation = pool.length % 2 ? [...pool, null] : pool;
       }
     }
-    if (pool.length%2) {
-      const min=Math.min(...pool.map(p=>p.byes));
-      const bye=pool.splice(pool.findLastIndex(p=>p.byes===min),1)[0]!;
-      bye.byes++;
-      bye.points++;
+    if (this.duel && this.round > 1) {
+      const previous = this.tables[0]!;
+      return [[previous.black, previous.white] as Pair];
     }
-    while(pool.length) {
-      let a=pool.shift()!;
-      const idx=pool.findIndex(p=>!a.opponents.has(p.name));
-      let b=pool.splice(Math.max(0,idx),1)[0]!;
-      if(a.balance>b.balance) [a,b]=[b,a];
-      a.balance++; b.balance--;
-      a.opponents.add(b.name); b.opponents.add(a.name);
-      this.tables.push(new Table(a,b,this.minutes,now));
+    if (this.rotation) {
+      const ring = this.rotation;
+      const pairs: Pair[] = [];
+      for (let i=0; i<ring.length/2; i++) {
+        const a = ring[i], b = ring[ring.length-1-i];
+        if (a && b) pairs.push([a,b]);
+        else this.bye((a ?? b)!);
+      }
+      ring.splice(1, 0, ring.pop()!);
+      return pairs;
     }
-    this.updated=Date.now();
+    if (pool.length % 2) {
+      const min = Math.min(...pool.map(p => p.byes));
+      this.bye(pool.splice(pool.findLastIndex(p => p.byes === min), 1)[0]!);
+    }
+    return pairByScore(pool);
   }
-  tick(now:number) {
+
+  private bye(p: Player) {
+    p.byes++;
+    p.points++;
+  }
+
+  start(now: number) {
+    this.round++;
+    this.next = 0;
+    const pool = this.players.filter(p => !p.withdrawn).sort((a,b) => b.points - a.points);
+    this.tables = this.pairings(pool).map(([a,b]) => {
+      if (a.balance > b.balance) [a,b] = [b,a];
+      return new Table(a,b,this.minutes,now,() => this.changed());
+    });
+    this.changed();
+  }
+
+  tick(now: number) {
     if (!this.round || this.done) return;
-    for(const table of this.tables) table.tick(now);
-    if(this.tables.some(t=>!t.state.result)) return;
-    if(this.round===this.rounds) this.done=true;
-    else if(!this.next) this.next=now+10000;
-    else if(now>=this.next) this.start(now);
+    for (const table of this.tables) table.tick(now);
+    if (this.tables.some(t => !t.state.result)) return;
+    const remaining = this.players.filter(p => !p.withdrawn);
+    if (this.round >= this.rounds || remaining.length < 2 ||
+        (this.duel && remaining.some(p => p.wins > 0))) {
+      this.done = true;
+      this.next = 0;
+      this.changed();
+    } else if (!this.next) this.next = now + 10000;
+    else if (now >= this.next) this.start(now);
   }
-  view(p:Player,now:number) {
-    const t=this.tables.find(t=>t.white===p || t.black===p);
-    const color=t ? (t.white===p?"w":"b") : null;
-    const ranked=this.ranked();
+
+  view(p: Player, now: number, known?: string, watch?: number, round?: number) {
+    const own = this.tables.find(t => t.white === p || t.black === p);
+    // A board number is valid only for this round. Active players see only their game.
+    const canWatch = !!this.title && !!this.round && (!own || !!own.state.result);
+    const target = canWatch && round === this.round && typeof watch === "number" &&
+      bounded(watch, this.tables.length) ? this.tables[watch - 1] : undefined;
+    const watching = target && target !== own ? watch : undefined;
+    const t = target ?? own;
+    const revision = [this.revision, watching ?? 0, t?.state.ply ?? "-"].join(":");
+    const live = { revision, clock: t?.clock, countdown: this.next ? Math.ceil((this.next-now)/1000) : 0 };
+    if (known === revision) return { ...live, unchanged: true as const };
+    const scores = this.scores ??= standings(this.players);
     return {
-      ...(t?.state || {}), color, ready:!!t, clock:t?.clock,
-      white:t?.white.name, black:t?.black.name, minutes:this.minutes,increment:this.increment,
-      round:this.round,rounds:this.rounds,done:this.done,capacity:this.capacity,
-      host:this.players[0]===p,title:this.title,me:p.name,
-      countdown:this.next ? Math.ceil((this.next-now)/1000) : 0,
-      standings:ranked.map(q=>({name:q.name,points:q.points,
-        rank:ranked.findIndex(r=>r.points===q.points)+1})),
+      ...live, unchanged: false as const,
+      ...(t?.state || {}), color: own ? (own.white === p ? "w" : "b") : null, ready: !!t,
+      moves: watching ? [] : t?.state.moves ?? [],
+      watching, ownResult: own?.state.result,
+      boards: canWatch ? this.tables.flatMap((table,i) => table === own ? [] : [{
+        id:i+1, white:table.white.name, black:table.black.name, result:table.state.result,
+      }]) : [],
+      white:t?.white.name, black:t?.black.name, minutes:this.minutes, increment:this.increment,
+      round:this.round, rounds:this.rounds, done:this.done, capacity:this.capacity,
+      host:this.players[0]===p, title:this.title, me:p.name,
+      activeBoards: this.tables.filter(t => !t.state.result).length,
+      standings: scores,
     };
   }
 }

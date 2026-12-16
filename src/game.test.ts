@@ -102,7 +102,9 @@ test("odd roster gets rotating byes, automatic rounds and tied ranks", () => {
   }
   expect(room.done).toBe(true);
   expect(room.players.every(p=>p.points===2 && p.byes===1)).toBe(true);
-  expect(room.view(room.players[0]!,30000).standings.map(p=>p.rank)).toEqual([1,1,1]);
+  const final=room.view(room.players[0]!,30000);
+  if (final.unchanged) throw Error("Expected full standings");
+  expect(final.standings.map(p=>p.rank)).toEqual([1,1,1]);
 });
 
 test("only host can start, no late entries, invalid time rejected", async()=>{
@@ -118,3 +120,140 @@ test("only host can start, no late entries, invalid time rejected", async()=>{
   expect((await send("start",host)).round).toBe(1);
   expect((await post({action:"join",code:host.code,name:"Kay"})).status).toBe(409);
 });
+
+function tournament(count: number, rounds=5) {
+  const room = Lobby.create({tournament:true, name:"Player 1", rounds, minutes:1})!;
+  for (let i=2; i<=count; i++) room.signup("Player "+i, 0);
+  room.start(0);
+  return room;
+}
+
+function fullView(room: Lobby, index=0, watch?: number, round=room.round) {
+  const view = room.view(room.players[index]!,0,undefined,watch,round);
+  if (view.unchanged) throw Error("Expected a full view");
+  return view;
+}
+
+test("two players stop at the first decisive result, including timeout", () => {
+  const room = tournament(2);
+  const first = room.tables[0]!;
+  first.finish("Stalemate");
+  room.tick(0);
+  expect(room.done).toBe(false);
+  room.tick(10000);
+  expect(room.tables[0]!.white).toBe(first.black);
+  room.tick(70000);
+  room.tick(90000);
+  expect(room.round).toBe(2);
+  expect(room.done).toBe(true);
+  expect(room.next).toBe(0);
+  const winner = fullView(room).standings[0]!;
+  expect(winner.name).toBe(first.white.name);
+  expect([winner.points,winner.wins,winner.draws,winner.losses]).toEqual([1.5,1,1,0]);
+});
+
+test("two players can share first after drawing the last allowed game", () => {
+  const room = tournament(2,1);
+  room.tables[0]!.finish("Draw");
+  room.tick(0);
+  expect(room.done).toBe(true);
+  expect(fullView(room).standings.map(row=>row.rank)).toEqual([1,1]);
+});
+
+test("four players finish after three rounds, meeting every opponent once", () => {
+  const room = tournament(4);
+  for (let i=0;i<3;i++) {
+    for (const t of room.tables) t.finish("White wins");
+    room.tick(i*10000);
+    room.tick((i+1)*10000);
+  }
+  expect(room.done).toBe(true);
+  expect(room.round).toBe(3);
+  for (const p of room.players) expect(new Set(p.opponents).size).toBe(3);
+});
+
+test("ties use actual wins, then opponents' points, then shared ranks", () => {
+  const room = tournament(6,2);
+  const [a,b,c,d] = room.players as [typeof room.players[number],typeof room.players[number],
+    typeof room.players[number],typeof room.players[number]];
+  for (const p of [a,b,c,d]) p.points=1;
+  a.wins=b.wins=c.wins=1;
+  d.draws=2;
+  a.opponents.push(d);
+  b.opponents.push(d);
+  c.opponents.push(room.players[4]!);
+  expect(fullView(room).standings.map(p=>p.rank)).toEqual([1,1,3,4,5,5]);
+});
+
+test("only finished players or byes can watch and a new round clears the choice", () => {
+  const room = tournament(5,2);
+  const [mine,other] = [room.tables[0]!,room.tables[1]!];
+  const index = room.players.indexOf(mine.white);
+  const bye = room.players.findIndex(p=>p.byes===1);
+  expect(fullView(room,bye,2).watching).toBe(2);
+  expect(fullView(room,index,2).watching).toBeUndefined();
+  mine.finish("Black wins by resignation");
+  room.tick(10);
+  const watching = fullView(room,index,2);
+  expect(watching.watching).toBe(2);
+  expect(watching.moves).toEqual([]);
+  expect(watching.activeBoards).toBe(1);
+  expect(room.next).toBe(0);
+  expect(other.play("e2e4",0)).toBe(true);
+  expect(fullView(room,index,2).board![36]).toBe("wp");
+  expect(fullView(room,index).board![36]).toBeNull();
+  other.finish("Draw");
+  room.tick(500);
+  room.tick(10500);
+  expect(room.round).toBe(2);
+  expect(fullView(room,index,2,1).watching).toBeUndefined();
+});
+
+test("withdrawing concedes only an unfinished game and prevents future pairings", () => {
+  const room = tournament(4);
+  const table = room.tables[0]!;
+  room.leave(table.white,0);
+  expect(table.black.points).toBe(1);
+  room.tables[1]!.finish("Draw");
+  room.tick(10);
+  room.tick(10010);
+  expect(room.tables.length).toBe(1);
+  expect(room.tables.some(t=> t.white===table.white || t.black===table.white)).toBe(false);
+  expect(fullView(room).standings.at(-1)!.withdrawn).toBe(true);
+});
+
+test("32 seats on a shared address can join, poll for a minute and play concurrently", async () => {
+  async function api(body: object, seat?: Seat, expected=200) {
+    const response = await fetch(new URL("/game",server.url), {
+      method:"POST", headers:{origin:server.url.origin,"content-type":"application/json",
+        authorization:"Bearer "+(seat?.token || "")},
+      body:JSON.stringify({code:seat?.code,...body}),
+    });
+    if (response.status!==expected) throw Error("Unexpected HTTP "+response.status);
+    return await response.json() as any;
+  }
+  const host = await api({action:"create",tournament:true,name:"Host"});
+  const seats:Seat[] = [host,...await Promise.all(Array.from({length:31},(_,i) =>
+    api({action:"join",code:host.code,name:"Guest "+i})))];
+  await api({action:"join",code:host.code,name:"Overflow"},undefined,409);
+  const initial = await api({action:"start"},host);
+  expect(initial.activeBoards).toBe(16);
+  expect(initial.standings).toHaveLength(32);
+  const states = await Promise.all(seats.map(s=>api({action:"state"},s)));
+  for (let i=0; i<60; i++) {
+    const updates = await Promise.all(seats.map((s,j)=>api({action:"state",revision:states[j].revision},s)));
+    expect(updates.every(u=>u.unchanged && u.clock && !u.standings && !u.board)).toBe(true);
+  }
+  const whites = seats.filter((_,i)=>states[i].color==="w");
+  expect(whites).toHaveLength(16);
+  await Promise.all(whites.map(s=>api({action:"move",round:1,ply:0,move:"e2e4"},s)));
+  const moved = await Promise.all(seats.map((s,j)=>api({action:"state",revision:states[j].revision},s)));
+  expect(moved.every(g=>g.ply===1 && g.turn==="b")).toBe(true);
+  const seat = whites[0]!;
+  const resigned = await api({action:"resign",round:1,ply:1},seat);
+  const board = resigned.boards[0].id;
+  const watched = await api({action:"state",round:1,watch:board},seat);
+  expect(watched.watching).toBe(board);
+  await api({action:"move",round:1,watch:board,ply:1,move:"e7e5"},seat,409);
+  expect((await api({action:"state",round:1,watch:board},seat)).ply).toBe(1);
+},15000);
