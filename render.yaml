@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     autoDeploy: false
-    buildCommand: bun install --frozen-lockfile --production && bun run scripts/build-client.ts
+    buildCommand: bun install --frozen-lockfile --production && bun run scripts/build-client.ts && bun test
     startCommand: bun run src/index.ts
     healthCheckPath: /healthz
     envVars:

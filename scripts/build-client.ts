@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 // Pin the browser client to the server protocol. Update this SHA with client changes.
-const version = "14697fb96a070ce49b0ce820a5959c5b9629b484";
+const version = "a9516ca58c847850221b5ae995afbeb35933aa5f";
 const root = `https://raw.githubusercontent.com/dxpressedskittle/projects/${version}/Games/Chess/`;
 const output = join(import.meta.dir, "../dist/chess");
 await mkdir(join(output, "UI sounds"), { recursive: true });

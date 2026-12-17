@@ -1,6 +1,7 @@
 import qrcode from "qrcode-generator";
 import { Lobby } from "./lobby";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const rooms = new Map<string,Lobby>();
@@ -68,13 +69,16 @@ function action(data: any, key: string, origin:string) {
     if(room.players[0]!==player) return fail(403,"Only the host can start");
     if(room.round || room.players.length<2) return fail(409,"Wait for another player");
     room.start(now);
-  } else if(action==="move" || action==="resign") {
+  } else if(action==="move" || action==="resign" || action==="premove") {
     const table=room.tables.find(t=>t.white===player || t.black===player);
     if(!table || table.state.result || round!==room.round || ply!==table.state.ply)
       return fail(409,"Game changed");
     const white=table.white===player;
     if(action==="resign") table.finish(white?"Black wins by resignation":"White wins by resignation");
-    else {
+    else if(action==="premove") {
+      if(table.state.turn===(white?"w":"b")) return fail(409,"Already your turn");
+      if(!table.queue(move)) return fail(400,"Invalid premove");
+    } else {
       if(table.state.turn!==(white?"w":"b")) return fail(409,"Not your turn");
       if(!table.play(move,room.increment)) return fail(400,"Illegal move");
     }
@@ -92,7 +96,8 @@ const renderHost = Bun.env.RENDER_EXTERNAL_HOSTNAME;
 const publicOrigin = renderHost ? "https://" + renderHost : undefined;
 if (Bun.env.RENDER === "true" && !renderHost) throw Error("Missing Render hostname");
 
-const dir = join(import.meta.dir, renderHost ? "../dist/chess" : "../../projects/Games/Chess");
+const localClient = join(import.meta.dir, "../../projects/Games/Chess");
+const dir = !renderHost && existsSync(localClient) ? localClient : join(import.meta.dir, "../dist/chess");
 const files = new Set(["index.html", "style.css", "script.js"]);
 for (const file of new Bun.Glob("UI sounds/*.wav").scanSync({ cwd: dir })) files.add(file);
 

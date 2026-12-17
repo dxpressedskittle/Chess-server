@@ -10,7 +10,7 @@ const { server } = await import("./index");
 afterAll(() => server.stop(true));
 
 type Seat = {code: string, token: string};
-async function send(action: string, seat?: Seat, move?: string, ply?: number, status = 200) {
+async function send(action: string, seat?: Seat, move?: string | null, ply?: number, status = 200) {
   const res = await fetch(new URL("/game",server.url), {
     method:"POST",
     headers: { origin:server.url.origin, "content-type":"application/json",
@@ -259,3 +259,65 @@ test("32 seats on a shared address can join, poll for a minute and play concurre
   await api({action:"move",round:1,watch:board,ply:1,move:"e7e5"},seat,409);
   expect((await api({action:"state",round:1,watch:board},seat)).ply).toBe(1);
 },15000);
+
+test("premoves are private, replaceable and played once on the correct ply", async () => {
+  const {white,black} = await match();
+  const before = await send("state",white);
+  await send("premove",white,"e2e4",0,409);
+  await send("premove",black,"e2e4",0,400);
+  await send("premove",black,"bad",0,400);
+  await send("premove",black,"c7c5",0);
+  expect((await send("state",black)).premove).toBe("c7c5");
+  const hidden = await send("state",white);
+  expect(hidden.premove).toBeUndefined();
+  expect(hidden.revision).toBe(before.revision);
+  await send("premove",black,"e7e5",0);
+  const moved = await send("move",white,"e2e4",0);
+  expect([moved.ply,moved.turn,moved.replyTo,moved.lastMove]).toEqual([2,"w","e2e4","e7e5"]);
+  expect(moved.board[28]).toBe("bp");
+  expect((await send("state",black)).premove).toBeUndefined();
+  await send("premove",black,"g8f6",0,409);
+  expect((await send("move",white,"g1f3",2)).ply).toBe(3);
+});
+
+test("cancelled or illegal premoves disappear without using a turn", async () => {
+  const {white,black} = await match();
+  await send("premove",black,"e7e5",0);
+  await send("premove",black,null,0);
+  expect((await send("move",white,"e2e4",0)).ply).toBe(1);
+  await send("premove",white,"e4d5",1);
+  const state = await send("move",black,"e7e5",1);
+  expect(state.ply).toBe(2);
+  expect(state.turn).toBe("w");
+  expect((await send("state",white)).premove).toBeUndefined();
+  await send("premove",black,"b8c6",2);
+  await send("resign",white,undefined,2);
+  expect((await send("state",black)).premove).toBeUndefined();
+});
+
+test("a premove can capture an incoming pawn and earns one increment", () => {
+  const room = tournament(2);
+  const board = room.tables[0]!;
+  board.play("e2e4",2);
+  board.queue("e4d5");
+  board.tick(1000);
+  expect(board.play("d7d5",2)).toBe(true);
+  expect(board.state.board[27]).toBe("wp");
+  expect(board.clock).toEqual({w:64000,b:61000});
+  expect(board.state.ply).toBe(3);
+});
+
+test("checkmate and flag fall cancel any reply", () => {
+  const room = tournament(4);
+  const mate = room.tables[0]!, timeout = room.tables[1]!;
+  for (const move of ["f2f3","e7e5","g2g4"]) mate.play(move,0);
+  mate.queue("a2a3");
+  mate.play("d8h4",0);
+  expect(mate.state.result).toBe("Black wins");
+  expect(mate.state.ply).toBe(4);
+  expect(mate.premove).toBeUndefined();
+  timeout.queue("a7a6");
+  timeout.tick(60000);
+  expect(timeout.premove).toBeUndefined();
+  expect(timeout.state.result).toBe("Black wins on time");
+});

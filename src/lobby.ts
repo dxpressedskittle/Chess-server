@@ -28,6 +28,8 @@ function snapshot(game: Chess, ply: number, lastMove?: string) {
 class Table {
   game = new Chess();
   state = snapshot(this.game, 0);
+  premove?: string;
+  replyTo?: string;
   clock: { w: number, b: number };
 
   constructor(public white: Player, public black: Player, minutes: number,
@@ -39,6 +41,7 @@ class Table {
 
   finish(result: string) {
     if (this.state.result) return;
+    this.premove = undefined;
     this.state.result = result;
     this.state.moves = [];
     const { white, black } = this;
@@ -66,14 +69,38 @@ class Table {
     if (!this.clock[turn]) this.finish(turn === "w" ? "Black wins on time" : "White wins on time");
   }
 
+  queue(move: unknown) {
+    if (move === null) {
+      this.premove = undefined;
+      return true;
+    }
+    if (typeof move !== "string" || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)) return false;
+    const from = (8 - Number(move[1])) * 8 + move.charCodeAt(0) - 97;
+    const piece = this.state.board[from];
+    if (!piece || piece[0] === this.state.turn || move.slice(0,2) === move.slice(2,4)) return false;
+    this.premove = move;
+    return true;
+  }
+
   play(move: string, increment: number) {
     if (!this.state.moves.includes(move)) return false;
+    const queued = this.premove;
+    this.premove = this.replyTo = undefined;
+    this.apply(move, increment);
+    // A reply costs no polling time. Only the resulting position can authorize it.
+    if (queued && this.state.moves.includes(queued)) {
+      this.replyTo = move;
+      this.apply(queued, increment);
+    }
+    return true;
+  }
+
+  private apply(move: string, increment: number) {
     this.game.move({ from: move.slice(0,2), to: move.slice(2,4), promotion: move[4] });
     this.clock[this.state.turn] += increment * 1000;
     const next = snapshot(this.game, this.state.ply + 1, move.slice(0,4));
     if (next.result) this.finish(next.result);
     this.state = next;
-    return true;
   }
 }
 
@@ -252,13 +279,15 @@ export class Lobby {
       bounded(watch, this.tables.length) ? this.tables[watch - 1] : undefined;
     const watching = target && target !== own ? watch : undefined;
     const t = target ?? own;
-    const revision = [this.revision, watching ?? 0, t?.state.ply ?? "-"].join(":");
+    const color = own ? (own.white === p ? "w" : "b") : null;
+    const premove = !watching && own && own.state.turn !== color ? own.premove : undefined;
+    const revision = [this.revision, watching ?? 0, t?.state.ply ?? "-", premove].join(":");
     const live = { revision, clock: t?.clock, countdown: this.next ? Math.ceil((this.next-now)/1000) : 0 };
     if (known === revision) return { ...live, unchanged: true as const };
     const scores = this.scores ??= standings(this.players);
     return {
       ...live, unchanged: false as const,
-      ...(t?.state || {}), color: own ? (own.white === p ? "w" : "b") : null, ready: !!t,
+      ...(t?.state || {}), color, ready: !!t, premove, replyTo:t?.replyTo,
       moves: watching ? [] : t?.state.moves ?? [],
       watching, ownResult: own?.state.result,
       boards: canWatch ? this.tables.flatMap((table,i) => table === own ? [] : [{

@@ -10,6 +10,8 @@
 
 The free server can take a minute to wake up. Open it before everyone joins. Games live in memory, so a restart or redeploy clears them. Automatic deploys are off.
 
+Drag a piece or tap two squares. On your opponent’s turn, that queues one premove. Right-click the board, press Esc or tap **Cancel premove** to clear it.
+
 ## Run it yourself
 
 Only the host needs [Git](https://git-scm.com/downloads) and [Bun](https://bun.sh/docs/installation). Everyone else just needs a browser.
