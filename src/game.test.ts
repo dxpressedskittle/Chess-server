@@ -1,4 +1,6 @@
 import { test, expect, afterAll } from "bun:test";
+import { clientFiles } from "./client";
+import { Lobby } from "./lobby";
 
 delete process.env.RENDER;
 delete process.env.RENDER_EXTERNAL_HOSTNAME;
@@ -27,6 +29,25 @@ async function match() {
   expect(black.token).not.toBe(white.token);
   return {white,black};
 }
+
+test("six-character codes work in either case and keep seats private", async () => {
+  const host = await send("create");
+  expect(host.code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+  expect(host.qr).toStartWith("data:image/gif;base64,");
+  const guest = await send("join", {code:" " + host.code.toLowerCase() + " ", token:""});
+  expect(guest.code).toBe(host.code);
+  expect((await send("state",guest)).color).toBe("b");
+  await send("state",{code:host.code,token:""},undefined,undefined,403);
+  await send("join",{code:host.code.slice(1),token:""},undefined,undefined,404);
+});
+
+test("the board and every client asset are served from the same origin", async () => {
+  for (const file of clientFiles) {
+    const response = await fetch(new URL(file, server.url));
+    expect(response.status).toBe(200);
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+  }
+});
 
 test("rooms are private, seats are exclusive and keys are room specific", async () => {
   const {white,black} = await match();
@@ -70,8 +91,6 @@ for (const [name,line,index,piece] of [
     if (name==="repetition") expect(state.result).toBe("Draw");
   });
 }
-
-import { Lobby } from "./lobby";
 
 test("server clocks pause before pairing, add increment and score timeout once", () => {
   const room=Lobby.create({minutes:1,increment:2})!;

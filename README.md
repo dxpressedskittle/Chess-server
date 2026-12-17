@@ -6,11 +6,13 @@
 
 1. Sign in to Render, connect this repo if asked and check that the web service says **Free**.
 2. Apply the blueprint. Once the service is live, open its `.onrender.com` address.
-3. Click **Host tournament** and share the lobby link or QR code. Everyone plays in a browser.
+3. Click **Host tournament** and share the six-character code, invite link or QR code. Everyone plays in a browser.
 
 The free server can take a minute to wake up. Open it before everyone joins. Games live in memory, so a restart or redeploy clears them. Automatic deploys are off.
 
 Drag a piece or tap two squares. On your opponent’s turn, that queues one premove. Right-click the board, press Esc or tap **Cancel premove** to clear it.
+
+Right-drag to draw an arrow. On a phone, tap **Draw arrows**, then drag or tap two squares. Draw the same arrow again to remove it. Only you can see your arrows.
 
 ## Run it yourself
 

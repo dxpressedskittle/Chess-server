@@ -1,10 +1,21 @@
 import qrcode from "qrcode-generator";
 import { Lobby } from "./lobby";
-import { randomBytes } from "node:crypto";
+import { clientFiles } from "./client";
+import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-const rooms = new Map<string,Lobby>();
+const rooms = new Map<string, Lobby>();
+// Six characters from 32 symbols give 2^30 codes without 0/O or 1/I.
+const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function newRoomCode() {
+  let code: string;
+  do {
+    code = Array.from({length: 6}, () => alphabet[randomInt(alphabet.length)]).join("");
+  } while (rooms.has(code));
+  return code;
+}
+
 setInterval(()=>{
   const now=performance.now();
   for(const room of rooms.values()) room.tick(now);
@@ -33,22 +44,22 @@ const headers = {
 const fail = (status: number, error: string) => Response.json({ error }, { status, headers });
 
 function action(data: any, key: string, origin:string) {
-  const { action, code, move, ply, round=1 } = data;
+  const { action, move, ply, round=1 } = data;
   const now=performance.now();
   const reply=(value:object)=>Response.json(value,{headers});
   if(action==="create") {
     if(rooms.size>=100) return fail(503,"Server full");
     const room=Lobby.create(data);
     if(!room) return fail(400,"Check your name and time settings");
-    let id;
-    do { id=randomBytes(5).toString("hex"); } while(rooms.has(id));
-    rooms.set(id,room);
-    const qr=qrcode(0,"M");
-    qr.addData(origin+"/?join="+id);
+    const code = newRoomCode();
+    rooms.set(code, room);
+    const qr = qrcode(0, "M");
+    qr.addData(origin + "/?join=" + code);
     qr.make();
-    return reply({code:id,token:room.players[0]!.token,qr:qr.createDataURL(6)});
+    return reply({code, token:room.players[0]!.token, qr:qr.createDataURL(6)});
   }
-  const room=rooms.get(code);
+  const code = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
+  const room = rooms.get(code);
   if(!room || Date.now()-room.updated>=lifetime) return fail(404,"Room unavailable");
   if(action==="join") {
     if(room.title && !data.name) return fail(422,"Enter your name to join the tournament");
@@ -73,13 +84,14 @@ function action(data: any, key: string, origin:string) {
     const table=room.tables.find(t=>t.white===player || t.black===player);
     if(!table || table.state.result || round!==room.round || ply!==table.state.ply)
       return fail(409,"Game changed");
-    const white=table.white===player;
+    const white = table.white === player;
+    const myTurn = table.state.turn === (white ? "w" : "b");
     if(action==="resign") table.finish(white?"Black wins by resignation":"White wins by resignation");
     else if(action==="premove") {
-      if(table.state.turn===(white?"w":"b")) return fail(409,"Already your turn");
+      if(myTurn) return fail(409,"Already your turn");
       if(!table.queue(move)) return fail(400,"Invalid premove");
     } else {
-      if(table.state.turn!==(white?"w":"b")) return fail(409,"Not your turn");
+      if(!myTurn) return fail(409,"Not your turn");
       if(!table.play(move,room.increment)) return fail(400,"Illegal move");
     }
     room.updated=Date.now();
@@ -98,7 +110,7 @@ if (Bun.env.RENDER === "true" && !renderHost) throw Error("Missing Render hostna
 
 const localClient = join(import.meta.dir, "../../projects/Games/Chess");
 const dir = !renderHost && existsSync(localClient) ? localClient : join(import.meta.dir, "../dist/chess");
-const files = new Set(["index.html", "style.css", "script.js"]);
+const files = new Set(clientFiles);
 for (const file of new Bun.Glob("UI sounds/*.wav").scanSync({ cwd: dir })) files.add(file);
 
 const hostname = renderHost ? "0.0.0.0" : Bun.env.CHESS_HOST || "127.0.0.1";
