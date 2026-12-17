@@ -86,11 +86,17 @@ function action(data: any, key: string, origin:string) {
     : room.view(player,now));
 }
 
-const dir = join(import.meta.dir, "../../projects/Games/Chess");
+// Render terminates TLS and forwards requests to a private HTTP port.
+// Only use its configured public origin for browser requests and invitations.
+const renderHost = Bun.env.RENDER_EXTERNAL_HOSTNAME;
+const publicOrigin = renderHost ? "https://" + renderHost : undefined;
+if (Bun.env.RENDER === "true" && !renderHost) throw Error("Missing Render hostname");
+
+const dir = join(import.meta.dir, renderHost ? "../dist/chess" : "../../projects/Games/Chess");
 const files = new Set(["index.html", "style.css", "script.js"]);
 for (const file of new Bun.Glob("UI sounds/*.wav").scanSync({ cwd: dir })) files.add(file);
 
-const hostname = Bun.env.CHESS_HOST || "127.0.0.1";
+const hostname = renderHost ? "0.0.0.0" : Bun.env.CHESS_HOST || "127.0.0.1";
 const port = Number(Bun.env.PORT || 3100);
 const cert = Bun.env.CHESS_CERT, key = Bun.env.CHESS_KEY;
 if (!!cert !== !!key) throw Error("Set both CHESS_CERT and CHESS_KEY");
@@ -99,14 +105,21 @@ export const server = Bun.serve({
   tls: cert && key ? { cert: Bun.file(cert), key: Bun.file(key) } : undefined,
   async fetch(req, srv) {
     const url = new URL(req.url);
-    if (url.hostname !== hostname || Number(url.port || (cert ? 443 : 80)) !== srv.port)
+    if (req.method === "GET" && url.pathname === "/healthz") {
+      return new Response("ok", { headers });
+    }
+    const expectedHost = renderHost || hostname;
+    const expectedPort = renderHost ? 443 : srv.port;
+    const defaultPort = renderHost || cert ? 443 : 80;
+    if (url.hostname !== expectedHost || Number(url.port || defaultPort) !== expectedPort)
       return fail(403, "Wrong host");
+    const origin = publicOrigin ?? url.origin;
     if (req.method === "GET") {
       const file = url.pathname.slice(1).replaceAll("%20", " ") || "index.html";
       if (files.has(file)) return new Response(Bun.file(join(dir, file)), { headers });
     }
     if (url.pathname !== "/game" || req.method !== "POST") return fail(404, "Not found");
-    if (req.headers.get("origin") !== url.origin || req.headers.get("content-type") !== "application/json")
+    if (req.headers.get("origin") !== origin || req.headers.get("content-type") !== "application/json")
       return fail(403, "Invalid origin or content type");
     const ip = srv.requestIP(req)?.address || "unknown";
     if (exceeded("ip:"+ip,6000)) return fail(429, "Too many requests");
@@ -115,7 +128,7 @@ export const server = Bun.serve({
     if ((body.action === "create" && exceeded("create:"+ip,20)) ||
         (body.action === "join" && exceeded("join:"+ip,96)))
       return fail(429, "Try again in a minute");
-    return action(body, req.headers.get("authorization")?.replace(/^Bearer /, "") || "",url.origin);
+    return action(body, req.headers.get("authorization")?.replace(/^Bearer /, "") || "",origin);
   },
 });
-console.log(server.url.href);
+console.log(publicOrigin ?? server.url.href);

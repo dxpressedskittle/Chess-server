@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: school-chess
+    runtime: node
+    plan: free
+    autoDeploy: false
+    buildCommand: bun install --frozen-lockfile --production && bun run scripts/build-client.ts
+    startCommand: bun run src/index.ts
+    healthCheckPath: /healthz
+    envVars:
+      - key: BUN_VERSION
+        value: "1.4.2"

@@ -1,8 +1,20 @@
 # Chess
 
+## Play online
+
+[Deploy to Render Free](https://render.com/deploy?repo=https://github.com/dxpressedskittle/Chess-server)
+
+1. Sign in to Render, connect this repo if asked and check that the web service says **Free**.
+2. Apply the blueprint. Once the service is live, open its `.onrender.com` address.
+3. Click **Host tournament** and share the lobby link or QR code. Everyone plays in a browser.
+
+The free server can take a minute to wake up. Open it before everyone joins. Games live in memory, so a restart or redeploy clears them. Automatic deploys are off.
+
+## Run it yourself
+
 Only the host needs [Git](https://git-scm.com/downloads) and [Bun](https://bun.sh/docs/installation). Everyone else just needs a browser.
 
-## First run
+### First run
 
 Open PowerShell in the folder where you keep your projects. Skip either clone if you already have that repo. Keep the two folders side by side.
 
@@ -55,3 +67,7 @@ A win or bye earns 1 point. A draw earns ½. Ties go to more wins, then the tota
 </details>
 
 Run `bun test` in `Chess-server` to check the game rules and tournament logic.
+
+## Updating the hosted board
+
+The Render build fetches the chess files from a pinned commit of [projects](https://github.com/dxpressedskittle/projects). To update the board, change `version` in `scripts/build-client.ts`, push and deploy the latest commit in Render between games.

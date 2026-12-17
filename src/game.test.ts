@@ -1,5 +1,7 @@
 import { test, expect, afterAll } from "bun:test";
 
+delete process.env.RENDER;
+delete process.env.RENDER_EXTERNAL_HOSTNAME;
 process.env.PORT = "0";
 process.env.CHESS_HOST = "127.0.0.1";
 delete process.env.CHESS_CERT;
