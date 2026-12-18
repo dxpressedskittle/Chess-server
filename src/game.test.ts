@@ -1,4 +1,5 @@
 import { test, expect, afterAll } from "bun:test";
+import { stopEngine } from "./engine";
 import { clientFiles } from "./client";
 import { Lobby } from "./lobby";
 
@@ -9,7 +10,7 @@ process.env.CHESS_HOST = "127.0.0.1";
 delete process.env.CHESS_CERT;
 delete process.env.CHESS_KEY;
 const { server } = await import("./index");
-afterAll(() => server.stop(true));
+afterAll(() => { stopEngine(); return server.stop(true); });
 
 type Seat = {code: string, token: string};
 async function send(action: string, seat?: Seat, move?: string | null, ply?: number, status = 200) {
@@ -334,9 +335,78 @@ test("checkmate and flag fall cancel any reply", () => {
   mate.play("d8h4",0);
   expect(mate.state.result).toBe("Black wins");
   expect(mate.state.ply).toBe(4);
-  expect(mate.premove).toBeUndefined();
+  expect(mate.premoves).toEqual([]);
   timeout.queue("a7a6");
   timeout.tick(60000);
-  expect(timeout.premove).toBeUndefined();
+  expect(timeout.premoves).toEqual([]);
   expect(timeout.state.result).toBe("Black wins on time");
 });
+
+test("premove lines stay private and execute one reply at a time", () => {
+  const room = Lobby.create({increment:1})!;
+  room.signup("",0);
+  const t = room.tables[0]!;
+  const revision = fullView(room,0).revision;
+  expect(t.queue("e7e5",true)).toBe(true);
+  expect(t.queue("e5e4",true)).toBe(true);
+  expect(t.queue("e7e6",true)).toBe(false);
+  expect(fullView(room,0).revision).toBe(revision);
+  expect(fullView(room,0).premoves).toEqual([]);
+  expect(fullView(room,1).premoves).toEqual(["e7e5","e5e4"]);
+  t.play("d2d4",1);
+  expect([t.state.ply, t.state.lastMove, t.state.turn]).toEqual([2,"e7e5","w"]);
+  expect(fullView(room,1).premoves).toEqual(["e5e4"]);
+  t.play("c2c4",1);
+  expect([t.state.ply,t.state.lastMove,t.clock.b]).toEqual([4,"e5e4",302000]);
+  expect(t.premoves).toEqual([]);
+});
+
+test("cancellation, an illegal reply or loss of a queued piece drops the continuation", () => {
+  const room = Lobby.create({})!;
+  room.signup("",0);
+  const t = room.tables[0]!;
+  for (let i=0;i<10;i++) expect(t.queue(i%2 ? "c6b8" : "b8c6",true)).toBe(true);
+  expect(t.queue("e7e5",true)).toBe(false);
+  t.queue(null);
+  expect(t.premoves).toEqual([]);
+  t.queue("e7d6",true);
+  t.queue("g8f6",true);
+  t.play("e2e4",0);
+  expect(t.premoves).toEqual([]);
+  t.play("d7d5",0);
+  t.queue("g8f6",true);
+  t.queue("d5d4",true);
+  t.play("e4d5",0);
+  expect(t.state.lastMove).toBe("g8f6");
+  expect(t.premoves).toEqual([]);
+});
+
+test("bot games start immediately, validate settings and reserve the bot seat", async () => {
+  const roster = await (await fetch(new URL("/bots",server.url))).json() as {id:string,rating:number|null}[];
+  expect(roster.map(b=>b.rating)).toEqual([...Array.from({length:14},(_,i)=>400+200*i), null]);
+  async function createBot(bot:string, color:string, expected:number) {
+    const res = await fetch(new URL("/game",server.url), {
+      method:"POST", headers:{origin:server.url.origin,"content-type":"application/json"},
+      body:JSON.stringify({action:"bot",bot,color}),
+    });
+    expect(res.status).toBe(expected);
+    return await res.json() as Seat;
+  }
+  await createBot("9999","w",400);
+  await createBot("1400","blue",400);
+  const seat = await createBot("1400","b",200);
+  const initial = await send("state",seat);
+  expect([initial.ready, initial.color, initial.bot]).toEqual([true,"b","1400"]);
+  expect(initial.white).toContain("1400");
+  await send("join",seat,undefined,undefined,409);
+  await send("move",seat,"e2e4",0,409);
+  let state = initial;
+  for (let i=0; i<100 && !state.ply && !state.done; i++) {
+    await Bun.sleep(100);
+    state = await send("state",seat);
+  }
+  expect([state.ply,state.turn,state.done]).toEqual([1,"b",false]);
+  expect(initial.moves).toContain(state.lastMove);
+  await send("leave",seat);
+  await send("state",seat,undefined,undefined,404);
+},15000);

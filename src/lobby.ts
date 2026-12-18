@@ -1,3 +1,4 @@
+import { bots, type Bot } from "./bots";
 import { Chess } from "chess.js";
 import { randomBytes, randomInt } from "node:crypto";
 
@@ -28,7 +29,7 @@ function snapshot(game: Chess, ply: number, lastMove?: string) {
 class Table {
   game = new Chess();
   state = snapshot(this.game, 0);
-  premove?: string;
+  premoves: string[] = [];
   replyTo?: string;
   clock: { w: number, b: number };
 
@@ -41,7 +42,7 @@ class Table {
 
   finish(result: string) {
     if (this.state.result) return;
-    this.premove = undefined;
+    this.premoves = [];
     this.state.result = result;
     this.state.moves = [];
     const { white, black } = this;
@@ -69,29 +70,54 @@ class Table {
     if (!this.clock[turn]) this.finish(turn === "w" ? "Black wins on time" : "White wins on time");
   }
 
-  queue(move: unknown) {
+  // At most one side can queue. A successful reply leaves that same
+  // player waiting, and a failed reply discards the entire continuation.
+  queue(move: unknown, append = false) {
     if (move === null) {
-      this.premove = undefined;
+      this.premoves = [];
       return true;
     }
-    if (typeof move !== "string" || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)) return false;
-    const from = (8 - Number(move[1])) * 8 + move.charCodeAt(0) - 97;
-    const piece = this.state.board[from];
-    if (!piece || piece[0] === this.state.turn || move.slice(0,2) === move.slice(2,4)) return false;
-    this.premove = move;
+    const previous = append ? this.premoves : [];
+    if (previous.length >= 10 || typeof move !== "string" ||
+        !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)) return false;
+
+    const next = [...previous, move];
+    if (!this.validSources(next)) return false;
+    this.premoves = next;
+    return true;
+  }
+
+  private validSources(moves: string[]) {
+    // A later premove may use a piece moved or promoted by an earlier one.
+    // Project only friendly pieces. Opponent moves are still unknown.
+    const board = this.state.board.slice();
+    const index = (s: string) => (8 - Number(s[1])) * 8 + s.charCodeAt(0) - 97;
+    for (const step of moves) {
+      const from = index(step), to = index(step.slice(2));
+      const piece = board[from];
+      if (!piece || piece[0] === this.state.turn || from === to) return false;
+      board[from] = null;
+      board[to] = step[4] ? piece[0]! + step[4] : piece;
+      if (piece[1] === "k" && Math.abs(from-to) === 2) {
+        const rook = to > from ? from+3 : from-4;
+        board[(from+to)/2] = board[rook] ?? null;
+        board[rook] = null;
+      }
+    }
     return true;
   }
 
   play(move: string, increment: number) {
     if (!this.state.moves.includes(move)) return false;
-    const queued = this.premove;
-    this.premove = this.replyTo = undefined;
+    const queued = this.premoves.shift();
+    this.replyTo = undefined;
     this.apply(move, increment);
-    // A reply costs no polling time. Only the resulting position can authorize it.
     if (queued && this.state.moves.includes(queued)) {
       this.replyTo = move;
       this.apply(queued, increment);
-    }
+      // The opponent could have captured a piece needed later in the line.
+      if (this.premoves.length && !this.validSources(this.premoves)) this.premoves = [];
+    } else this.premoves = [];
     return true;
   }
 
@@ -156,6 +182,8 @@ export class Lobby {
   next = 0;
   done = false;
   updated = Date.now();
+  bot?: Bot;
+  private botWhite = false;
   private duel = false;
   private rotation?: (Player | null)[];
   private revision = 0;
@@ -171,6 +199,18 @@ export class Lobby {
         !bounded(capacity,32,2) || (tournament && !label(name))) return null;
     return tournament ? new Lobby(label(title)||"School chess",label(name),minutes,increment,rounds,capacity)
       : new Lobby("","White",minutes,increment,1,2);
+  }
+
+  static practice({bot, color, minutes=5, increment=0}:any, now: number) {
+    const opponent = bots.find(b => b.id === bot);
+    if (!opponent || !["w","b","random"].includes(color) ||
+        !bounded(minutes,60) || !bounded(increment,30,0)) return null;
+    const room = new Lobby("", "You", minutes, increment, 1, 2);
+    room.bot = opponent;
+    room.botWhite = color === "b" || (color === "random" && randomInt(2) === 1);
+    room.players.push(new Player(opponent.name + " · " + (opponent.rating ?? "Max")));
+    room.start(now);
+    return room;
   }
 
   private changed() {
@@ -251,7 +291,7 @@ export class Lobby {
     this.next = 0;
     const pool = this.players.filter(p => !p.withdrawn).sort((a,b) => b.points - a.points);
     this.tables = this.pairings(pool).map(([a,b]) => {
-      if (a.balance > b.balance) [a,b] = [b,a];
+      if (this.botWhite || a.balance > b.balance) [a,b] = [b,a];
       return new Table(a,b,this.minutes,now,() => this.changed());
     });
     this.changed();
@@ -280,14 +320,14 @@ export class Lobby {
     const watching = target && target !== own ? watch : undefined;
     const t = target ?? own;
     const color = own ? (own.white === p ? "w" : "b") : null;
-    const premove = !watching && own && own.state.turn !== color ? own.premove : undefined;
-    const revision = [this.revision, watching ?? 0, t?.state.ply ?? "-", premove].join(":");
+    const premoves = !watching && own && own.state.turn !== color ? own.premoves.slice() : [];
+    const revision = [this.revision, watching ?? 0, t?.state.ply ?? "-", premoves.join(",")].join(":");
     const live = { revision, clock: t?.clock, countdown: this.next ? Math.ceil((this.next-now)/1000) : 0 };
     if (known === revision) return { ...live, unchanged: true as const };
     const scores = this.scores ??= standings(this.players);
     return {
       ...live, unchanged: false as const,
-      ...(t?.state || {}), color, ready: !!t, premove, replyTo:t?.replyTo,
+      ...(t?.state || {}), color, ready: !!t, premove:premoves[0], premoves, replyTo:t?.replyTo,
       moves: watching ? [] : t?.state.moves ?? [],
       watching, ownResult: own?.state.result,
       boards: canWatch ? this.tables.flatMap((table,i) => table === own ? [] : [{
@@ -295,7 +335,7 @@ export class Lobby {
       }]) : [],
       white:t?.white.name, black:t?.black.name, minutes:this.minutes, increment:this.increment,
       round:this.round, rounds:this.rounds, done:this.done, capacity:this.capacity,
-      host:this.players[0]===p, title:this.title, me:p.name,
+      bot:this.bot?.id, host:this.players[0]===p, title:this.title, me:p.name,
       activeBoards: this.tables.filter(t => !t.state.result).length,
       standings: scores,
     };

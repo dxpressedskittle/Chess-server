@@ -3,6 +3,7 @@ export const clientFiles = [
   "index.html",
   "style.css",
   "arrows.js",
+  "bots.js",
   "script.js",
   "UI sounds/move-self.wav",
 ];

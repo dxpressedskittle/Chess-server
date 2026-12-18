@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { clientFiles } from "../src/client";
 
 // Pin the browser client to the server protocol. Update this SHA with client changes.
-const version = "1ade933e9a2d1c50ebd46b80f332cdf5e0924789";
+const version = "2530f3d79438daa1a42385f38f6365277ea50bd8";
 const root = `https://raw.githubusercontent.com/dxpressedskittle/projects/${version}/Games/Chess/`;
 const output = join(import.meta.dir, "../dist/chess");
 await mkdir(join(output, "UI sounds"), { recursive: true });

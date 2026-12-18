@@ -10,9 +10,19 @@
 
 The free server can take a minute to wake up. Open it before everyone joins. Games live in memory, so a restart or redeploy clears them. Automatic deploys are off.
 
-Drag a piece or tap two squares. On your opponent’s turn, that queues one premove. Right-click the board, press Esc or tap **Cancel premove** to clear it.
+## Play a bot
 
-Right-drag to draw an arrow. On a phone, tap **Draw arrows**, then drag or tap two squares. Draw the same arrow again to remove it. Only you can see your arrows.
+Choose **Play a bot**, select White, Black or Random, and set the clock. The opponent starts automatically. Games are private and use the same rules, clocks, increments and premoves as multiplayer.
+
+The 14 estimated levels run from 400 to 3000 in 200-point steps. Stockfish uses its UCI strength limit from 1400 up. Below its 1320 floor, the bots sometimes favor immediate captures and checks or overlook tactics. **Max** disables the strength limit. These ratings are practice targets and have not been calibrated against a player pool.
+
+Edit [src/bots.ts](src/bots.ts) to change names, levels, search times and mistake rates. The browser reads the public roster from `GET /bots`. The server runs [Stockfish.js 19](https://github.com/nmrugg/stockfish.js) (GPL-3.0) in a single shared process. Searches get less time in time trouble or when the server is busy. The default Lite network fits the free host. For the larger network on a machine with spare memory, set `$env:CHESS_ENGINE = "full"` before starting Bun. No API key is needed.
+
+## Board controls
+
+Drag a piece or tap two squares. On the opponent’s turn, you can queue up to ten moves. The board previews your line. Each opponent move triggers at most one reply. An illegal reply cancels the remaining line. Left-click an empty square or press Esc to clear the queue.
+
+Right-click to highlight a square or right-drag to draw an arrow. Knight moves bend automatically. Hold Shift for green, Ctrl for red or Alt for blue. On a phone, choose **Draw on board**, select a color, then tap or drag. Repeat a mark to remove it. Outside drawing mode, left-click to clear all marks. Only you can see your annotations.
 
 ## Run it yourself
 

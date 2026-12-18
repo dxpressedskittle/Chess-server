@@ -1,4 +1,6 @@
 import qrcode from "qrcode-generator";
+import { roster } from "./bots";
+import { playBot } from "./engine";
 import { Lobby } from "./lobby";
 import { clientFiles } from "./client";
 import { randomInt } from "node:crypto";
@@ -47,12 +49,16 @@ function action(data: any, key: string, origin:string) {
   const { action, move, ply, round=1 } = data;
   const now=performance.now();
   const reply=(value:object)=>Response.json(value,{headers});
-  if(action==="create") {
+  if(action==="create" || action==="bot") {
     if(rooms.size>=100) return fail(503,"Server full");
-    const room=Lobby.create(data);
-    if(!room) return fail(400,"Check your name and time settings");
+    const room=action==="bot" ? Lobby.practice(data,now) : Lobby.create(data);
+    if(!room) return fail(400,action==="bot" ? "Check bot, color and time settings" : "Check your name and time settings");
     const code = newRoomCode();
     rooms.set(code, room);
+    if (room.bot) {
+      void playBot(room);
+      return reply({code, token:room.players[0]!.token});
+    }
     const qr = qrcode(0, "M");
     qr.addData(origin + "/?join=" + code);
     qr.make();
@@ -73,7 +79,10 @@ function action(data: any, key: string, origin:string) {
   room.tick(now);
   if(action==="leave") {
     if(!room.round && room.players[0]===player) rooms.delete(code);
-    else room.leave(player,now);
+    else {
+      room.leave(player,now);
+      if (room.bot) rooms.delete(code);
+    }
     return reply({left:true});
   }
   if(action==="start") {
@@ -89,13 +98,14 @@ function action(data: any, key: string, origin:string) {
     if(action==="resign") table.finish(white?"Black wins by resignation":"White wins by resignation");
     else if(action==="premove") {
       if(myTurn) return fail(409,"Already your turn");
-      if(!table.queue(move)) return fail(400,"Invalid premove");
+      if(!table.queue(move, data.append === true)) return fail(400,"Invalid premove");
     } else {
       if(!myTurn) return fail(409,"Not your turn");
       if(!table.play(move,room.increment)) return fail(400,"Illegal move");
     }
     room.updated=Date.now();
     room.tick(now);
+    if (room.bot && action==="move") void playBot(room);
   } else if(action!=="state") return fail(400,"Unknown action");
   return reply(action === "state"
     ? room.view(player,now,data.revision,data.watch,data.round)
@@ -132,6 +142,7 @@ export const server = Bun.serve({
       return fail(403, "Wrong host");
     const origin = publicOrigin ?? url.origin;
     if (req.method === "GET") {
+      if (url.pathname === "/bots") return Response.json(roster, { headers });
       const file = url.pathname.slice(1).replaceAll("%20", " ") || "index.html";
       if (files.has(file)) return new Response(Bun.file(join(dir, file)), { headers });
     }
@@ -142,7 +153,7 @@ export const server = Bun.serve({
     if (exceeded("ip:"+ip,6000)) return fail(429, "Too many requests");
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== "object" || !("action" in body) || typeof body.action !== "string") return fail(400, "Invalid request");
-    if ((body.action === "create" && exceeded("create:"+ip,20)) ||
+    if (((body.action === "create" || body.action === "bot") && exceeded("create:"+ip,20)) ||
         (body.action === "join" && exceeded("join:"+ip,96)))
       return fail(429, "Try again in a minute");
     return action(body, req.headers.get("authorization")?.replace(/^Bearer /, "") || "",origin);
